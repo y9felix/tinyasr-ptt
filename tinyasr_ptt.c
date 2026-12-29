@@ -449,6 +449,8 @@ lower_cp(unsigned int cp)
 static int
 is_punct_cp(unsigned int cp)
 {
+	if (cp == '-' || cp == 0x2013 || cp == 0x2014)
+		return 0;
 	if (cp < 0x80)
 		return ispunct((int)cp);
 	if (cp >= 0x00a1 && cp <= 0x00bf)
