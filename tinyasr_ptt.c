@@ -19,11 +19,12 @@
 #include "tinyasr.h"
 #include "tinylid.h"
 
-#define SAMPLE_RATE 16000
-#define MIN_SAMPLES 4000
-#define MAX_SAMPLES (SAMPLE_RATE * 60)
-#define MAX_DEVS    16
-#define READ_BYTES  16384
+#define SAMPLE_RATE     16000
+#define MIN_SAMPLES     4000
+#define PREROLL_SAMPLES ((SAMPLE_RATE * 4) / 10)
+#define MAX_SAMPLES     (SAMPLE_RATE * 60)
+#define MAX_DEVS        16
+#define READ_BYTES      16384
 
 struct pcm_buf {
 	float *data;
@@ -45,6 +46,9 @@ struct ptt_state {
 	int rec_fd;
 	pid_t rec_pid;
 	struct pcm_buf pcm;
+	float preroll[PREROLL_SAMPLES];
+	size_t preroll_pos;
+	size_t preroll_len;
 	unsigned char leftover[sizeof(float)];
 	size_t leftover_len;
 	int recording;
@@ -133,28 +137,53 @@ close_file:
 	return buf;
 }
 
-static int
-pcm_append_bytes(struct pcm_buf *pcm, unsigned char *left, size_t *left_len, const unsigned char *in, size_t n)
+static void
+preroll_push(struct ptt_state *st, const float *samples, size_t n)
 {
-	unsigned char tmp[READ_BYTES + sizeof(float)];
-	size_t total;
-	size_t samples;
+	size_t i;
+
+	for (i = 0; i < n; i++) {
+		st->preroll[st->preroll_pos] = samples[i];
+		st->preroll_pos = (st->preroll_pos + 1) % PREROLL_SAMPLES;
+		if (st->preroll_len < PREROLL_SAMPLES)
+			st->preroll_len++;
+	}
+}
+
+static int
+pcm_load_preroll(struct ptt_state *st)
+{
+	size_t start;
+	size_t first;
+	float *new_data;
+
+	st->pcm.len = 0;
+	if (st->preroll_len == 0)
+		return 0;
+	if (st->pcm.cap < SAMPLE_RATE * 4) {
+		if (!(new_data = reallocarray(st->pcm.data, SAMPLE_RATE * 4, sizeof(*st->pcm.data))))
+			return -1;
+		st->pcm.data = new_data;
+		st->pcm.cap = SAMPLE_RATE * 4;
+	}
+	start = (st->preroll_pos + PREROLL_SAMPLES - st->preroll_len) % PREROLL_SAMPLES;
+	first = PREROLL_SAMPLES - start;
+	if (first > st->preroll_len)
+		first = st->preroll_len;
+	memcpy(st->pcm.data, st->preroll + start, first * sizeof(float));
+	if (st->preroll_len > first)
+		memcpy(st->pcm.data + first, st->preroll, (st->preroll_len - first) * sizeof(float));
+	st->pcm.len = st->preroll_len;
+	return 0;
+}
+
+static int
+pcm_append_samples(struct pcm_buf *pcm, const float *in, size_t samples)
+{
 	size_t new_cap;
 	float *new_data;
 
-	total = *left_len + n;
-	if (total < sizeof(float)) {
-		memcpy(left + *left_len, in, n);
-		*left_len = total;
-		return 0;
-	}
-	memcpy(tmp, left, *left_len);
-	memcpy(tmp + *left_len, in, n);
-	samples = total / sizeof(float);
-	*left_len = total % sizeof(float);
-	if (*left_len > 0)
-		memcpy(left, tmp + samples * sizeof(float), *left_len);
-	if (pcm->len >= MAX_SAMPLES)
+	if (pcm->len >= MAX_SAMPLES || samples == 0)
 		return 0;
 	if (samples > MAX_SAMPLES - pcm->len)
 		samples = MAX_SAMPLES - pcm->len;
@@ -169,8 +198,35 @@ pcm_append_bytes(struct pcm_buf *pcm, unsigned char *left, size_t *left_len, con
 		pcm->data = new_data;
 		pcm->cap = new_cap;
 	}
-	memcpy(pcm->data + pcm->len, tmp, samples * sizeof(float));
+	memcpy(pcm->data + pcm->len, in, samples * sizeof(float));
 	pcm->len += samples;
+	return 0;
+}
+
+static int
+feed_audio_bytes(struct ptt_state *st, const unsigned char *in, size_t n)
+{
+	unsigned char tmp[READ_BYTES + sizeof(float)];
+	float samples[(READ_BYTES + sizeof(float)) / sizeof(float)];
+	size_t total;
+	size_t count;
+
+	total = st->leftover_len + n;
+	if (total < sizeof(float)) {
+		memcpy(st->leftover + st->leftover_len, in, n);
+		st->leftover_len = total;
+		return 0;
+	}
+	memcpy(tmp, st->leftover, st->leftover_len);
+	memcpy(tmp + st->leftover_len, in, n);
+	count = total / sizeof(float);
+	st->leftover_len = total % sizeof(float);
+	if (st->leftover_len > 0)
+		memcpy(st->leftover, tmp + count * sizeof(float), st->leftover_len);
+	memcpy(samples, tmp, count * sizeof(float));
+	if (st->recording)
+		return pcm_append_samples(&st->pcm, samples, count);
+	preroll_push(st, samples, count);
 	return 0;
 }
 
@@ -323,7 +379,7 @@ spawn_recorder(struct ptt_state *st)
 		dup2(fds[1], STDOUT_FILENO);
 		close(fds[0]);
 		close(fds[1]);
-		execlp("pw-record", "pw-record", "--raw", "--format=f32", "--rate=16000", "--channels=1", "--target", st->source, "-", (char *)NULL);
+		execlp("pw-record", "pw-record", "--raw", "--format=f32", "--rate=16000", "--channels=1", "--latency", "20ms", "--target", st->source, "-", (char *)NULL);
 		_exit(127);
 	}
 	close(fds[1]);
@@ -332,11 +388,9 @@ spawn_recorder(struct ptt_state *st)
 		fcntl(fds[0], F_SETFL, flags | O_NONBLOCK);
 	st->rec_fd = fds[0];
 	st->rec_pid = pid;
-	st->pcm.len = 0;
 	st->leftover_len = 0;
-	st->recording = 1;
-	if (st->verbose)
-		fprintf(stderr, "recording\n");
+	st->preroll_pos = 0;
+	st->preroll_len = 0;
 	return 0;
 }
 
@@ -351,7 +405,7 @@ drain_recorder(struct ptt_state *st)
 	for (;;) {
 		n = read(st->rec_fd, buf, sizeof(buf));
 		if (n > 0) {
-			pcm_append_bytes(&st->pcm, st->leftover, &st->leftover_len, buf, (size_t)n);
+			feed_audio_bytes(st, buf, (size_t)n);
 			continue;
 		}
 		if (n < 0 && errno == EINTR)
@@ -367,22 +421,8 @@ drain_recorder(struct ptt_state *st)
 static void
 stop_recorder(struct ptt_state *st)
 {
-	struct pollfd pfd;
-
-	if (!st->recording)
-		return;
-	st->recording = 0;
 	if (st->rec_pid > 0)
 		kill(st->rec_pid, SIGTERM);
-	while (st->rec_fd >= 0) {
-		drain_recorder(st);
-		if (st->rec_fd < 0)
-			break;
-		pfd.fd = st->rec_fd;
-		pfd.events = POLLIN;
-		if (poll(&pfd, 1, 200) <= 0)
-			break;
-	}
 	if (st->rec_fd >= 0) {
 		close(st->rec_fd);
 		st->rec_fd = -1;
@@ -557,11 +597,18 @@ handle_kbd_event(struct ptt_state *st, const struct input_event *ev)
 	if (ev->type != EV_KEY || ev->code != KEY_F4)
 		return;
 	if (ev->value == 1 && !st->recording) {
-		if (spawn_recorder(st) < 0)
-			warn("spawn_recorder");
+		drain_recorder(st);
+		if (pcm_load_preroll(st) < 0)
+			warn("pcm_load_preroll");
+		st->recording = 1;
+		if (st->verbose)
+			fprintf(stderr, "recording\n");
 	} else if (ev->value == 0 && st->recording) {
-		stop_recorder(st);
+		drain_recorder(st);
+		st->recording = 0;
 		transcribe_and_paste(st);
+		st->preroll_pos = 0;
+		st->preroll_len = 0;
 	}
 }
 
@@ -605,21 +652,33 @@ run_loop(struct ptt_state *st, const int *kbd_fds, size_t nkbd)
 	struct pollfd pfds[MAX_DEVS + 1];
 	size_t i;
 	int rc;
+	int timeout_ms;
 
+	if (spawn_recorder(st) < 0)
+		warn("spawn_recorder");
 	while (!stopping) {
 		for (i = 0; i < nkbd; i++) {
 			pfds[i].fd = kbd_fds[i];
 			pfds[i].events = POLLIN;
 		}
+		timeout_ms = -1;
 		if (st->rec_fd >= 0) {
 			pfds[nkbd].fd = st->rec_fd;
 			pfds[nkbd].events = POLLIN;
+		} else {
+			timeout_ms = 1000;
 		}
-		rc = poll(pfds, nkbd + (st->rec_fd >= 0 ? 1 : 0), -1);
+		rc = poll(pfds, nkbd + (st->rec_fd >= 0 ? 1 : 0), timeout_ms);
 		if (rc < 0) {
 			if (errno == EINTR)
 				continue;
 			break;
+		}
+		if (rc == 0 && st->rec_fd < 0) {
+			stop_recorder(st);
+			if (spawn_recorder(st) < 0)
+				warn("spawn_recorder");
+			continue;
 		}
 		if (st->rec_fd >= 0 && (pfds[nkbd].revents & (POLLIN | POLLHUP | POLLERR)))
 			drain_recorder(st);

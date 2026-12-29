@@ -10,7 +10,7 @@ Hold `F4`, speak, and release — the daemon captures mono 16 kHz audio from Pip
 - **True hold-to-talk on `dwl`:** Reads `KEY_F4` press and release events directly from `/dev/input/event*` via `poll(2)`, avoiding compositor patches or key-repeat hacks.
 - **Warm in RAM (~66 MB RSS):** Loads the quantized INT4 ASR model, Silero VAD, and `tinylid` once at startup for low-latency transcription.
 - **Auto EN/RU language detection:** Uses `tinylid` with Silero VAD to select the spoken language per utterance before transcription (configurable via `-l`).
-- **On-demand mic capture:** Spawns `pw-record --raw --format=f32 --rate=16000 --channels=1` only while `F4` is held; PipeWire suspends the mic when idle.
+- **Zero-latency pre-roll capture:** Keeps a `pw-record --raw --format=f32 --rate=16000 --channels=1 --latency 20ms` stream open with a 400 ms ring buffer so the start of the first word is never clipped on `F4` press.
 - **UTF-8 text normalization:** Lowercases ASCII and Cyrillic (`A-Z`, `А-Я`, `Ё`), strips ASCII and common Unicode punctuation, and collapses extra spaces before typing.
 - **Paste all at once:** Emits the full utterance in one `wtype` call so apps receive a clean chunk with single-step undo.
 
