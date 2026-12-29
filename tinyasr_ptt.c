@@ -13,6 +13,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -24,6 +26,7 @@
 #define PREROLL_SAMPLES ((SAMPLE_RATE * 4) / 10)
 #define MAX_SAMPLES     (SAMPLE_RATE * 60)
 #define MAX_DEVS        16
+#define OSD_SOCK_FMT    "/run/user/%u/osd.sock"
 #define READ_BYTES      16384
 
 struct pcm_buf {
@@ -44,6 +47,8 @@ struct ptt_state {
 	const char *source;
 	const char *langs;
 	int rec_fd;
+	int osd_fd;
+	struct sockaddr_un osd_addr;
 	pid_t rec_pid;
 	struct pcm_buf pcm;
 	float preroll[PREROLL_SAMPLES];
@@ -595,6 +600,31 @@ init_default_path(char *dst, size_t dst_len, const char *home, const char *name)
 }
 
 static void
+init_osd(struct ptt_state *st)
+{
+	int len;
+
+	st->osd_fd = -1;
+	memset(&st->osd_addr, 0, sizeof(st->osd_addr));
+	st->osd_addr.sun_family = AF_UNIX;
+	len = snprintf(st->osd_addr.sun_path, sizeof(st->osd_addr.sun_path), OSD_SOCK_FMT, (unsigned int)getuid());
+	if (len < 0 || (size_t)len >= sizeof(st->osd_addr.sun_path))
+		return;
+	st->osd_fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+}
+
+static void
+notify_osd(const struct ptt_state *st, int active)
+{
+	const char *msg;
+
+	if (st->osd_fd < 0)
+		return;
+	msg = active ? "mic 1" : "mic 0";
+	(void)sendto(st->osd_fd, msg, strlen(msg), MSG_DONTWAIT | MSG_NOSIGNAL, (const struct sockaddr *)&st->osd_addr, sizeof(st->osd_addr));
+}
+
+static void
 handle_kbd_event(struct ptt_state *st, const struct input_event *ev)
 {
 	if (ev->type != EV_KEY || ev->code != KEY_F4)
@@ -604,11 +634,13 @@ handle_kbd_event(struct ptt_state *st, const struct input_event *ev)
 		if (pcm_load_preroll(st) < 0)
 			warn("pcm_load_preroll");
 		st->recording = 1;
+		notify_osd(st, 1);
 		if (st->verbose)
 			fprintf(stderr, "recording\n");
 	} else if (ev->value == 0 && st->recording) {
 		drain_recorder(st);
 		st->recording = 0;
+		notify_osd(st, 0);
 		transcribe_and_paste(st);
 		st->preroll_pos = 0;
 		st->preroll_len = 0;
@@ -716,6 +748,7 @@ main(int argc, char **argv)
 	st.source = "mic-eq-source";
 	st.langs = "en,ru";
 	st.rec_fd = -1;
+	st.osd_fd = -1;
 	st.rec_pid = -1;
 	while ((opt = getopt(argc, argv, "d:i:l:m:s:v")) >= 0) {
 		switch (opt) {
@@ -742,6 +775,7 @@ main(int argc, char **argv)
 		}
 	}
 	load_models(&st, asr_path, vad_path, lid_path);
+	init_osd(&st);
 	if ((nkbd = open_keyboards(kbd_fds, MAX_DEVS)) == 0)
 		errx(1, "no keyboard with KEY_F4 found in /dev/input");
 	signal(SIGINT, on_signal);
@@ -749,6 +783,10 @@ main(int argc, char **argv)
 	if (st.verbose)
 		fprintf(stderr, "ready (%zu kbd, source=%s, langs=%s)\n", nkbd, st.source, st.langs);
 	run_loop(&st, kbd_fds, nkbd);
+	if (st.recording)
+		notify_osd(&st, 0);
+	if (st.osd_fd >= 0)
+		close(st.osd_fd);
 	stop_recorder(&st);
 	for (i = 0; i < nkbd; i++)
 		close(kbd_fds[i]);
