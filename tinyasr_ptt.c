@@ -570,6 +570,7 @@ transcribe_and_paste(struct ptt_state *st)
 		memset(&clean, 0, sizeof(clean));
 		normalize_text(&clean, tb.data);
 		if (clean.data && clean.len > 0) {
+			text_push_byte(&clean, ' ');
 			if (st->verbose)
 				fprintf(stderr, "text: %s\n", clean.data);
 			type_text(clean.data);
