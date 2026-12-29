@@ -446,8 +446,8 @@ lower_cp(unsigned int cp)
 		return cp + 32;
 	if (cp >= 0x0410 && cp <= 0x042f)
 		return cp + 0x20;
-	if (cp == 0x0401)
-		return 0x0451;
+	if (cp == 0x0401 || cp == 0x0451)
+		return 0x0435;
 	return cp;
 }
 
