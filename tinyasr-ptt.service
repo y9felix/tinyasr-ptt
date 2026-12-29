@@ -1,0 +1,14 @@
+[Unit]
+Description=tinyasr push-to-talk dictation daemon
+After=default.target pipewire.service
+
+[Service]
+Type=simple
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=WAYLAND_DISPLAY=wayland-0
+ExecStart=%h/.local/bin/tinyasr-ptt
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
