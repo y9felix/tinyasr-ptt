@@ -671,21 +671,32 @@ load_models(struct ptt_state *st, const char *asr_path, const char *vad_path, co
 	free(vad_buf);
 }
 
-static void
+static int
 read_kbd_events(struct ptt_state *st, int fd)
 {
 	struct input_event ev;
 	ssize_t n;
 
-	while ((n = read(fd, &ev, sizeof(ev))) == (ssize_t)sizeof(ev))
-		handle_kbd_event(st, &ev);
+	for (;;) {
+		n = read(fd, &ev, sizeof(ev));
+		if (n == (ssize_t)sizeof(ev)) {
+			handle_kbd_event(st, &ev);
+			continue;
+		}
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+			return 0;
+		return -1;
+	}
 }
 
 static void
-run_loop(struct ptt_state *st, const int *kbd_fds, size_t nkbd)
+run_loop(struct ptt_state *st, int *kbd_fds, size_t *nkbd_ptr)
 {
 	struct pollfd pfds[MAX_DEVS + 1];
-	size_t i;
+	size_t nkbd = *nkbd_ptr;
+	size_t i, j;
 	int rc;
 	int timeout_ms;
 
@@ -696,7 +707,7 @@ run_loop(struct ptt_state *st, const int *kbd_fds, size_t nkbd)
 			pfds[i].fd = kbd_fds[i];
 			pfds[i].events = POLLIN;
 		}
-		timeout_ms = -1;
+		timeout_ms = (nkbd == 0) ? 1000 : -1;
 		if (st->rec_fd >= 0) {
 			pfds[nkbd].fd = st->rec_fd;
 			pfds[nkbd].events = POLLIN;
@@ -709,19 +720,36 @@ run_loop(struct ptt_state *st, const int *kbd_fds, size_t nkbd)
 				continue;
 			break;
 		}
-		if (rc == 0 && st->rec_fd < 0) {
-			stop_recorder(st);
-			if (spawn_recorder(st) < 0)
-				warn("spawn_recorder");
+		if (rc == 0) {
+			if (st->rec_fd < 0) {
+				stop_recorder(st);
+				if (spawn_recorder(st) < 0)
+					warn("spawn_recorder");
+			}
+			if (nkbd == 0)
+				nkbd = open_keyboards(kbd_fds, MAX_DEVS);
 			continue;
 		}
 		if (st->rec_fd >= 0 && (pfds[nkbd].revents & (POLLIN | POLLHUP | POLLERR)))
 			drain_recorder(st);
 		for (i = 0; i < nkbd; i++) {
-			if (pfds[i].revents & POLLIN)
-				read_kbd_events(st, kbd_fds[i]);
+			if (pfds[i].revents & (POLLHUP | POLLERR | POLLNVAL)) {
+				close(kbd_fds[i]);
+				kbd_fds[i] = -1;
+				continue;
+			}
+			if ((pfds[i].revents & POLLIN) && read_kbd_events(st, kbd_fds[i]) < 0) {
+				close(kbd_fds[i]);
+				kbd_fds[i] = -1;
+			}
 		}
+		for (i = 0, j = 0; i < nkbd; i++) {
+			if (kbd_fds[i] >= 0)
+				kbd_fds[j++] = kbd_fds[i];
+		}
+		nkbd = j;
 	}
+	*nkbd_ptr = nkbd;
 }
 
 int
@@ -782,7 +810,7 @@ main(int argc, char **argv)
 	signal(SIGTERM, on_signal);
 	if (st.verbose)
 		fprintf(stderr, "ready (%zu kbd, source=%s, langs=%s)\n", nkbd, st.source, st.langs);
-	run_loop(&st, kbd_fds, nkbd);
+	run_loop(&st, kbd_fds, &nkbd);
 	if (st.recording)
 		notify_osd(&st, 0);
 	if (st.osd_fd >= 0)
