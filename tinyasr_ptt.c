@@ -563,12 +563,12 @@ transcribe_and_paste(struct ptt_state *st)
 	}
 	if (st->verbose)
 		fprintf(stderr, "samples=%zu lang=%s p=%.2f\n", st->pcm.len, lang, prob);
-	if (!(af = tinyasr_file_new(st->asr, lang, 0, errbuf, sizeof(errbuf)))) {
+	if (!(af = tinyasr_file_new(st->asr, lang, 8, errbuf, sizeof(errbuf)))) {
 		warnx("tinyasr_file_new: %s", errbuf);
 		return;
 	}
 	if (st->context && st->context[0] != '\0')
-		tinyasr_file_set_context(af, st->context, NULL, NULL, 0.0f);
+		tinyasr_file_set_context(af, st->context, NULL, NULL, 2.0f);
 	memset(&tb, 0, sizeof(tb));
 	tinyasr_file_push(af, st->pcm.data, st->pcm.len);
 	tinyasr_file_finish(af);
