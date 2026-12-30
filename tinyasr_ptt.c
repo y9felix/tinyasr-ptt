@@ -60,6 +60,7 @@ struct ptt_state {
 	int recording;
 	int ctrl_down;
 	int verbose;
+	char last_lang[32];
 };
 
 static volatile sig_atomic_t stopping = 0;
@@ -543,6 +544,7 @@ transcribe_and_paste(struct ptt_state *st)
 	struct tinyasr_file *af;
 	struct text_buf tb;
 	const char *chunk;
+	float tail_pad[SAMPLE_RATE / 4];
 	char lang[32];
 	char errbuf[512];
 	float prob = 0.0f;
@@ -556,10 +558,12 @@ transcribe_and_paste(struct ptt_state *st)
 	memset(lang, 0, sizeof(lang));
 	if (st->lid) {
 		lid_rc = tinylid_detect(st->lid, st->pcm.data, st->pcm.len, st->langs, lang, sizeof(lang), &prob);
-		if (lid_rc != 1)
-			strcpy(lang, "en");
+		if (lid_rc == 1 && (st->pcm.len >= (SAMPLE_RATE * 3) / 2 || prob >= 0.70f))
+			strcpy(st->last_lang, lang);
+		else
+			strcpy(lang, st->last_lang);
 	} else {
-		strcpy(lang, "en");
+		strcpy(lang, st->last_lang);
 	}
 	if (st->verbose)
 		fprintf(stderr, "samples=%zu lang=%s p=%.2f\n", st->pcm.len, lang, prob);
@@ -570,7 +574,9 @@ transcribe_and_paste(struct ptt_state *st)
 	if (st->context && st->context[0] != '\0')
 		tinyasr_file_set_context(af, st->context, NULL, NULL, 2.0f);
 	memset(&tb, 0, sizeof(tb));
+	memset(tail_pad, 0, sizeof(tail_pad));
 	tinyasr_file_push(af, st->pcm.data, st->pcm.len);
+	tinyasr_file_push(af, tail_pad, SAMPLE_RATE / 4);
 	tinyasr_file_finish(af);
 	while ((chunk = tinyasr_file_next(af)))
 		extract_texts(&tb, chunk);
@@ -796,6 +802,7 @@ main(int argc, char **argv)
 	memset(&st, 0, sizeof(st));
 	st.source = "mic-eq-source";
 	st.langs = "en,ru";
+	strcpy(st.last_lang, "en");
 	st.rec_fd = -1;
 	st.osd_fd = -1;
 	st.rec_pid = -1;
