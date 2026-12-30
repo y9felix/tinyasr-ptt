@@ -57,6 +57,7 @@ struct ptt_state {
 	unsigned char leftover[sizeof(float)];
 	size_t leftover_len;
 	int recording;
+	int ctrl_down;
 	int verbose;
 };
 
@@ -70,7 +71,7 @@ on_signal(int sig)
 }
 
 static int
-has_f4_key(int fd)
+has_trigger_key(int fd)
 {
 	unsigned long ev_bits[(EV_MAX + 8 * sizeof(unsigned long) - 1) / (8 * sizeof(unsigned long))];
 	unsigned long key_bits[(KEY_MAX + 8 * sizeof(unsigned long) - 1) / (8 * sizeof(unsigned long))];
@@ -83,7 +84,7 @@ has_f4_key(int fd)
 		return 0;
 	if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(key_bits)), key_bits) < 0)
 		return 0;
-	return (key_bits[KEY_F4 / (8 * sizeof(unsigned long))] & (1UL << (KEY_F4 % (8 * sizeof(unsigned long))))) != 0;
+	return (key_bits[KEY_LEFTMETA / (8 * sizeof(unsigned long))] & (1UL << (KEY_LEFTMETA % (8 * sizeof(unsigned long))))) != 0;
 }
 
 static size_t
@@ -104,7 +105,7 @@ open_keyboards(int *fds, size_t max_fds)
 			continue;
 		if ((fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)) < 0)
 			continue;
-		if (!has_f4_key(fd)) {
+		if (!has_trigger_key(fd)) {
 			close(fd);
 			continue;
 		}
@@ -627,9 +628,18 @@ notify_osd(const struct ptt_state *st, int active)
 static void
 handle_kbd_event(struct ptt_state *st, const struct input_event *ev)
 {
-	if (ev->type != EV_KEY || ev->code != KEY_F4)
+	if (ev->type != EV_KEY)
 		return;
-	if (ev->value == 1 && !st->recording) {
+	if (ev->code == KEY_LEFTCTRL || ev->code == KEY_RIGHTCTRL) {
+		if (ev->value == 1)
+			st->ctrl_down++;
+		else if (ev->value == 0 && st->ctrl_down > 0)
+			st->ctrl_down--;
+		return;
+	}
+	if (ev->code != KEY_LEFTMETA)
+		return;
+	if (ev->value == 1 && !st->recording && st->ctrl_down == 0) {
 		drain_recorder(st);
 		if (pcm_load_preroll(st) < 0)
 			warn("pcm_load_preroll");
@@ -805,7 +815,7 @@ main(int argc, char **argv)
 	load_models(&st, asr_path, vad_path, lid_path);
 	init_osd(&st);
 	if ((nkbd = open_keyboards(kbd_fds, MAX_DEVS)) == 0)
-		errx(1, "no keyboard with KEY_F4 found in /dev/input");
+		errx(1, "no keyboard with KEY_LEFTMETA found in /dev/input");
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
 	if (st.verbose)
