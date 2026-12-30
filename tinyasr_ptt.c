@@ -46,6 +46,7 @@ struct ptt_state {
 	TinylidModel *lid;
 	const char *source;
 	const char *langs;
+	char *context;
 	int rec_fd;
 	int osd_fd;
 	struct sockaddr_un osd_addr;
@@ -566,6 +567,8 @@ transcribe_and_paste(struct ptt_state *st)
 		warnx("tinyasr_file_new: %s", errbuf);
 		return;
 	}
+	if (st->context && st->context[0] != '\0')
+		tinyasr_file_set_context(af, st->context, NULL, NULL, 0.0f);
 	memset(&tb, 0, sizeof(tb));
 	tinyasr_file_push(af, st->pcm.data, st->pcm.len);
 	tinyasr_file_finish(af);
@@ -591,7 +594,7 @@ transcribe_and_paste(struct ptt_state *st)
 static void
 usage(void)
 {
-	fprintf(stderr, "usage: %s [-v] [-l langs] [-m model] [-s source] [-d vad] [-i lid]\n", program_invocation_short_name);
+	fprintf(stderr, "usage: %s [-v] [-c context] [-d vad] [-i lid] [-l langs] [-m model] [-s source]\n", program_invocation_short_name);
 	exit(1);
 }
 
@@ -770,7 +773,10 @@ main(int argc, char **argv)
 	char def_asr[PATH_MAX];
 	char def_vad[PATH_MAX];
 	char def_lid[PATH_MAX];
-	const char *home, *asr_path, *vad_path, *lid_path;
+	char def_ctx[PATH_MAX];
+	const char *home, *asr_path, *vad_path, *lid_path, *ctx_path;
+	uint8_t *ctx_raw;
+	size_t ctx_len = 0;
 	int kbd_fds[MAX_DEVS];
 	struct ptt_state st;
 	size_t nkbd, i;
@@ -781,17 +787,23 @@ main(int argc, char **argv)
 	init_default_path(def_asr, sizeof(def_asr), home, "en-ru-uk.tzf");
 	init_default_path(def_vad, sizeof(def_vad), home, "silero_vad.onnx");
 	init_default_path(def_lid, sizeof(def_lid), home, "tinylid.bin");
+	if (snprintf(def_ctx, sizeof(def_ctx), "%s/.config/tinyasr-ptt/hotwords.txt", home) >= (int)sizeof(def_ctx))
+		errx(1, "path too long: hotwords.txt");
 	asr_path = def_asr;
 	vad_path = def_vad;
 	lid_path = def_lid;
+	ctx_path = def_ctx;
 	memset(&st, 0, sizeof(st));
 	st.source = "mic-eq-source";
 	st.langs = "en,ru";
 	st.rec_fd = -1;
 	st.osd_fd = -1;
 	st.rec_pid = -1;
-	while ((opt = getopt(argc, argv, "d:i:l:m:s:v")) >= 0) {
+	while ((opt = getopt(argc, argv, "c:d:i:l:m:s:v")) >= 0) {
 		switch (opt) {
+		case 'c':
+			ctx_path = optarg;
+			break;
 		case 'd':
 			vad_path = optarg;
 			break;
@@ -815,6 +827,13 @@ main(int argc, char **argv)
 		}
 	}
 	load_models(&st, asr_path, vad_path, lid_path);
+	if ((ctx_raw = read_entire_file(ctx_path, &ctx_len))) {
+		if ((st.context = malloc(ctx_len + 1))) {
+			memcpy(st.context, ctx_raw, ctx_len);
+			st.context[ctx_len] = '\0';
+		}
+		free(ctx_raw);
+	}
 	init_osd(&st);
 	if ((nkbd = open_keyboards(kbd_fds, MAX_DEVS)) == 0)
 		errx(1, "no keyboard with KEY_LEFTMETA found in /dev/input");
@@ -830,6 +849,7 @@ main(int argc, char **argv)
 	stop_recorder(&st);
 	for (i = 0; i < nkbd; i++)
 		close(kbd_fds[i]);
+	free(st.context);
 	free(st.pcm.data);
 	tinylid_free(st.lid);
 	tinyasr_free(st.asr);
