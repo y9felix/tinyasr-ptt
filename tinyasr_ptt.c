@@ -457,7 +457,7 @@ lower_cp(unsigned int cp)
 static int
 is_punct_cp(unsigned int cp)
 {
-	if (cp == '-' || cp == 0x2013 || cp == 0x2014 || cp == '\'' || cp == 0x2019 || cp == '?' || cp == ',' || cp == '.')
+	if (cp == '-' || cp == 0x2013 || cp == 0x2014 || cp == '\'' || cp == 0x2019 || cp == '?' || cp == ',')
 		return 0;
 	if (cp < 0x80)
 		return ispunct((int)cp);
@@ -517,8 +517,6 @@ normalize_text(struct text_buf *out, const char *in)
 		}
 		text_push_utf8(out, lower_cp(cp));
 	}
-	while (out->len > 0 && (out->data[out->len - 1] == '.' || out->data[out->len - 1] == ' '))
-		out->data[--out->len] = '\0';
 }
 
 static void
